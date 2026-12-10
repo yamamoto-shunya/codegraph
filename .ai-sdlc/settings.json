@@ -1,0 +1,27 @@
+{
+  "guardrails": {
+    "pii_allowlist": [
+      {
+        "pattern": "noreply@anthropic.com",
+        "note": "anthropic address"
+      }
+    ],
+    "credential_allowlist": [
+      {
+        "pattern": "sk-test-[A-Za-z0-9]+",
+        "note": "why this is exempt"
+      }
+    ],
+    "prompt_injection_allowlist": [
+      {
+        "pattern": "your prompt injection allowlist pattern here",
+        "note": "why this is exempt"
+      }
+    ],
+    "mcp_allowlist": {
+      "approved": [
+        "example-server-name"
+      ]
+    }
+  }
+}
