@@ -24,8 +24,10 @@
   import SourceBlock from '../components/symbol/SourceBlock.svelte';
   import SymbolHeader from '../components/symbol/SymbolHeader.svelte';
   import DriftBanner from '../components/DriftBanner.svelte';
+  import ConstraintReportPanel from '../components/ConstraintReportPanel.svelte';
   import {
     ApiFailure,
+    canDrawConstraints,
     fetchFile,
     fetchSource,
     fetchSymbol,
@@ -60,6 +62,7 @@
   }
 
   let { id, line }: Props = $props();
+  const supportsConstraints = canDrawConstraints();
 
   /* ------------------------------------------------------------ geometry -- */
 
@@ -617,6 +620,10 @@
               testCalls={callers.tests.calls}
               testFiles={callers.tests.files.length}
             />
+          {/if}
+
+          {#if supportsConstraints}
+            <ConstraintReportPanel file={payload.node.file} />
           {/if}
         </section>
 

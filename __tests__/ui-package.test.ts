@@ -695,7 +695,7 @@ describe('@colbymchenry/codegraph-ui — the seams', () => {
 
   it('sends every nav tab to its own view', async () => {
     const { parseHash } = await import('../ui/src/lib/router.svelte');
-    const { entryHref, screensHref, stepsHref, deadHref } = await import(
+    const { entryHref, screensHref, stepsHref, deadHref, constraintsHref } = await import(
       '../ui/src/lib/navigation'
     );
 
@@ -709,6 +709,7 @@ describe('@colbymchenry/codegraph-ui — the seams', () => {
       ['symbol', symbolHref(null)],
       ['flow', flowHref()],
       ['dead', deadHref()],
+      ['constraints', constraintsHref()],
     ];
     for (const [view, href] of tabs) {
       expect(parseHash(href).route.view, `${href} should open the ${view} view`).toBe(view);
@@ -730,6 +731,13 @@ describe('@colbymchenry/codegraph-ui — the seams', () => {
     await adapter.node('function:parse@a.ts:1');
     await adapter.source({ file: 'src/a.ts', from: 1, to: 4 });
     await adapter.nodes(['a', 'b']);
+    await adapter.constraints?.({
+      query: 'invoice',
+      tier: 'type',
+      offset: 100,
+      limit: 10,
+      file: 'src/a.ts',
+    });
 
     expect(asked[0]).toBe('api/stats');
     // Ids are encoded per slash-separated segment, so ':' survives and '/' is
@@ -738,6 +746,9 @@ describe('@colbymchenry/codegraph-ui — the seams', () => {
     expect(asked[2]).toBe('api/source?file=src%2Fa.ts&from=1&to=4');
     // Repeated `id` params, never a comma-joined list.
     expect(asked[3]).toBe('api/nodes?id=a&id=b');
+    expect(asked[4]).toBe(
+      'api/constraints?q=invoice&tier=type&offset=100&limit=10&file=src%2Fa.ts'
+    );
   });
 
   it('an adapter with no live channel never connects and never polls', () => {

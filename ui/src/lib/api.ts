@@ -14,6 +14,7 @@
 import { ApiFailure, getGraphAdapter } from './adapter';
 import type {
   WireDeadCode,
+  WireConstraints,
   WireEntryPoints,
   WireFilePayload,
   WireFileCodePayload,
@@ -36,6 +37,7 @@ export { ApiFailure } from './adapter';
 export type {
   GraphAdapter,
   DeadCodeRequest,
+  ConstraintsRequest,
   EntryPointsRequest,
   FlowRequest,
   HttpAdapterOptions,
@@ -105,6 +107,21 @@ export function fetchDeadCode(
   signal?: AbortSignal
 ): Promise<WireDeadCode> {
   return getGraphAdapter().deadCode(opts, signal);
+}
+
+export function fetchConstraints(
+  opts: ConstraintsRequest = {},
+  signal?: AbortSignal
+): Promise<WireConstraints> {
+  const adapter = getGraphAdapter();
+  if (typeof adapter.constraints !== 'function') {
+    return Promise.reject(new ApiFailure(0, 'refused', 'This viewer cannot show constraints.', null));
+  }
+  return adapter.constraints(opts, signal);
+}
+
+export function canDrawConstraints(): boolean {
+  return typeof getGraphAdapter().constraints === 'function';
 }
 
 /** The URL → handler map. The palette reads routes through `fetchEntryPoints`. */

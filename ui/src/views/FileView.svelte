@@ -22,7 +22,8 @@
   import FileModeTabs from '../components/file/FileModeTabs.svelte';
   import KindGlyph from '../components/KindGlyph.svelte';
   import DriftBanner from '../components/DriftBanner.svelte';
-  import { ApiFailure, fetchFile, type WireFilePayload, type WireNodeRef } from '../lib/api';
+  import ConstraintReportPanel from '../components/ConstraintReportPanel.svelte';
+  import { ApiFailure, canDrawConstraints, fetchFile, type WireFilePayload, type WireNodeRef } from '../lib/api';
   import {
     basename,
     buildFileOutline,
@@ -40,6 +41,7 @@
   }
 
   let { path, line }: Props = $props();
+  const supportsConstraints = canDrawConstraints();
 
   /* --------------------------------------------------------------- data -- */
 
@@ -327,6 +329,9 @@
           index = i;
         }}
       />
+      {#if supportsConstraints}
+        <ConstraintReportPanel file={payload.file.path} />
+      {/if}
     </section>
 
     <div class="pane" data-pane="right">

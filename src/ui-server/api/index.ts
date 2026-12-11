@@ -1,7 +1,7 @@
 /**
  * The read-only JSON API the viewer reads its screens from.
  *
- * Thirteen endpoints, one per screen, each answering in a single round-trip —
+ * Fourteen endpoints, one per screen, each answering in a single round-trip —
  * the same principle as `codegraph_explore`: return enough that the caller does
  * not have to ask a follow-up question — plus one that does not answer at all
  * and stays open instead (`/api/events`), so a screen learns that its answer
@@ -25,6 +25,7 @@
  * GET /api/entrypoints               where to start reading: routes, roots, tests, hubs
  * GET /api/map?root=&depth=          the module map: modules, links, cycles
  * GET /api/deadcode                  symbols nothing reaches, and what was excluded
+ * GET /api/constraints               constraint inventory and one file's full report
  * GET /api/flow?from=&to=            the flow strip: one card per hop
  * GET /api/events                    the live channel (SSE): drift and refresh
  * GET /api/trails                    saved trails, re-resolved against the index
@@ -59,6 +60,7 @@ import { buildMap } from './map';
 import { buildScreens } from './screens';
 import { buildSteps } from './steps';
 import { buildDeadCode } from './deadcode';
+import { buildConstraints } from './constraints';
 import { buildFlow } from './flow';
 import { buildTrails, removeTrail, saveTrail, type TrailsOptions } from './trails';
 import { EventHub } from './events';
@@ -112,6 +114,11 @@ export type {
   WireDeadCodeRow,
 } from './deadcode';
 export { MAX_DEAD_CODE_MEMBERS, MAX_DEAD_CODE_ROWS } from './deadcode';
+export type {
+  WireConstraints,
+  WireConstraintEntry,
+  WireConstraintReport,
+} from './constraints';
 export type {
   WireTrail,
   WireTrailHop,
@@ -226,6 +233,11 @@ const API_INDEX = {
       params: ['limit', 'kinds', 'exported', 'tests', 'generated'],
     },
     {
+      path: '/api/constraints',
+      description: 'Constraint rules by tier, with a full cross-tier report for one file.',
+      params: ['q', 'tier', 'offset', 'limit', 'file'],
+    },
+    {
       path: '/api/entrypoints',
       description: 'Where to start reading: routes, files that run something, and hubs.',
       params: ['limit'],
@@ -280,6 +292,8 @@ export function createGraphApi(options: GraphApiOptions): GraphApi {
           return ok(res, await buildSteps(session.acquire(), ctx.projectRoot, ctx.query), ctx.method);
         case '/api/deadcode':
           return ok(res, buildDeadCode(session.acquire(), ctx.projectRoot, ctx.query), ctx.method);
+        case '/api/constraints':
+          return ok(res, buildConstraints(session.acquire(), ctx.projectRoot, ctx.query), ctx.method);
         case '/api/entrypoints':
           return ok(res, buildEntryPoints(session.acquire(), ctx.query), ctx.method);
         case '/api/trails':

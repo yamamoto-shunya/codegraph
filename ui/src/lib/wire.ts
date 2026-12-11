@@ -483,6 +483,37 @@ export interface WireStats {
   blastScale: WireBlastScale;
 }
 
+/* ------------------------------------------------------------- constraints -- */
+
+export type WireConstraintTier = 'db' | 'type' | 'value';
+
+/** A safe project-wide identity for one rule; bounds stay in the redacted report. */
+export interface WireConstraintEntry {
+  id: string;
+  file: string;
+  line: number;
+  tier: WireConstraintTier;
+  ruleKind: string;
+  target: string;
+  owner?: string;
+}
+
+export interface WireConstraintReport {
+  text: string;
+  shown: number;
+  omitted: number;
+  mismatches: number;
+}
+
+export interface WireConstraints {
+  total: number;
+  offset: number;
+  limit: number;
+  counts: Record<WireConstraintTier, number>;
+  entries: WireConstraintEntry[];
+  report?: WireConstraintReport;
+}
+
 /* ------------------------------------------------------------- flow strip -- */
 
 export interface WireFlowEdge extends WireEdge {

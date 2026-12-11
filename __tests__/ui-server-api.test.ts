@@ -176,6 +176,15 @@ export function handleRequest(service: Service, key: string): string {
 `
   );
 
+  fs.writeFileSync(
+    path.join(srcDir, 'constraints.ts'),
+    `export function validateName(input: string): string {
+  if (input.length > 12) throw new Error('too long');
+  return input;
+}
+`
+  );
+
   // Module-level statements: the engine records them as edges out of the FILE
   // node, which is the only reason `/api/entrypoints` can see an executable
   // root at all. Nothing else in the fixture runs anything on the way down.
@@ -272,6 +281,7 @@ describe('GET /api', () => {
         '/api/source',
         '/api/file/<path>',
         '/api/routes',
+        '/api/constraints',
       ])
     );
   });
@@ -288,6 +298,38 @@ describe('GET /api', () => {
     expect(res.headers['content-type']).toBe('application/json; charset=utf-8');
     expect(Number(res.headers['content-length'])).toBeGreaterThan(0);
     expect(res.body).toBe('');
+  });
+});
+
+describe('GET /api/constraints', () => {
+  it('lists safe rule identities, filters by tier and returns a file-scoped report', async () => {
+    const all = await getJson('/api/constraints');
+    const rule = all.entries.find((entry: any) => entry.target === 'input');
+
+    expect(rule).toMatchObject({
+      file: 'src/constraints.ts',
+      tier: 'value',
+      target: 'input',
+      ruleKind: 'length',
+    });
+    expect(all.counts.value).toBeGreaterThan(0);
+    expect(rule).not.toHaveProperty('expression');
+    expect(rule).not.toHaveProperty('normalized');
+
+    const filtered = await getJson('/api/constraints?tier=value&q=constraints.ts');
+    expect(filtered.entries.length).toBeGreaterThan(0);
+    expect(filtered.entries.every((entry: any) => entry.tier === 'value')).toBe(true);
+
+    const scoped = await getJson('/api/constraints?file=src%2Fconstraints.ts');
+    expect(scoped.report.text).toContain('Constraints & Boundary Rules');
+    expect(scoped.report.text).toContain('maxLength=12');
+    expect(scoped.entries).toEqual(expect.arrayContaining([expect.objectContaining({ target: 'input' })]));
+  });
+
+  it('refuses paths outside the project when requesting a file report', async () => {
+    const { status, body } = await getStatusAndJson('/api/constraints?file=..%2Foutside.ts');
+    expect(status).toBe(403);
+    expect(body.code).toBe('refused');
   });
 });
 

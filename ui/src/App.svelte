@@ -12,6 +12,7 @@
   import FlowView from './views/FlowView.svelte';
   import EntryView from './views/EntryView.svelte';
   import DeadCodeView from './views/DeadCodeView.svelte';
+  import ConstraintsView from './views/ConstraintsView.svelte';
   import NotFoundView from './views/NotFoundView.svelte';
   import Toast from './components/Toast.svelte';
   import {
@@ -183,6 +184,8 @@
     <StepsView anchor={route.anchor} symbol={route.symbol} depth={route.depth} through={route.through} reading={route.reading} />
   {:else if route.view === 'dead'}
     <DeadCodeView exported={route.exported} />
+  {:else if route.view === 'constraints'}
+    <ConstraintsView />
   {:else if route.view === 'unknown'}
     <NotFoundView path={route.path} />
   {:else}

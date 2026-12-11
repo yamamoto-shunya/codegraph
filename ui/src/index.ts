@@ -46,6 +46,7 @@ export {
   setGraphAdapter,
 } from './lib/adapter';
 export type {
+  ConstraintsRequest,
   DeadCodeRequest,
   EntryPointsRequest,
   FlowRequest,
@@ -61,6 +62,7 @@ export type {
 
 export {
   back,
+  constraintsHref,
   deadHref,
   entryHref,
   fileHref,
@@ -100,6 +102,8 @@ export { default as FileSourceView } from './views/FileCodeView.svelte';
 export { default as EntryPointsView } from './views/EntryView.svelte';
 /** Symbols nothing reaches, grouped by file, with every exclusion printed. */
 export { default as DeadCodeView } from './views/DeadCodeView.svelte';
+/** The project-wide constraint inventory and cross-tier reports. */
+export { default as ConstraintsView } from './views/ConstraintsView.svelte';
 
 /* -------------------------------------------------------- the furniture -- */
 

@@ -95,6 +95,8 @@ export interface NavigationDriver {
   screensHref(): string;
   stepsHref(opts?: StepsHrefOptions): string;
   deadHref(opts?: DeadCodeHrefOptions): string;
+  /** The project-wide constraint inventory; optional for older host routers. */
+  constraintsHref?(): string;
   /** Go to an href this driver built. */
   navigate(href: string, opts?: { replace?: boolean }): void;
   /** Back one entry in the host's history. */
@@ -184,6 +186,10 @@ export const hashNavigation: NavigationDriver = {
     return `#/dead${query(params)}`;
   },
 
+  constraintsHref() {
+    return '#/constraints';
+  },
+
   navigate(href, opts = {}) {
     const target = href.startsWith('#') ? href : `#${href}`;
     if (opts.replace) {
@@ -267,6 +273,10 @@ export function stepsHref(opts: StepsHrefOptions = {}): string {
 
 export function deadHref(opts: DeadCodeHrefOptions = {}): string {
   return driver.deadHref(opts);
+}
+
+export function constraintsHref(): string {
+  return driver.constraintsHref?.() ?? '#/constraints';
 }
 
 export function navigate(href: string, opts: { replace?: boolean } = {}): void {

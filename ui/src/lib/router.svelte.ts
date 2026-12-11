@@ -34,6 +34,7 @@ import { registerHashSync } from './navigation';
 
 export {
   back,
+  constraintsHref,
   deadHref,
   entryHref,
   fileHref,
@@ -96,6 +97,7 @@ export type Route =
       /** Symbols reachable from outside the index are on the list. */
       exported: boolean;
     }
+  | { view: 'constraints' }
   | { view: 'unknown'; path: string };
 
 export type ViewName = Route['view'];
@@ -177,6 +179,8 @@ export function parseHash(hash: string): RouterLocation {
     // The widening travels in the URL like the map's shape does: a link to
     // "including exported symbols" has to reopen the same list.
     route = { view: 'dead', exported: params.get('exported') === '1' };
+  } else if (head === 'constraints' && rest.length === 0) {
+    route = { view: 'constraints' };
   } else if (head === 'flow' && rest.length === 0) {
     // The question travels in the URL exactly as it was asked, so a flow can be
     // linked in a review and reopen as the same path.

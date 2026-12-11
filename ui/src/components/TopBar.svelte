@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { router, mapHref, flowHref, entryHref, screensHref, stepsHref, deadHref, symbolHref } from '../lib/router.svelte';
+  import { router, mapHref, flowHref, entryHref, screensHref, stepsHref, deadHref, constraintsHref, symbolHref } from '../lib/router.svelte';
   import { trail } from '../lib/trail.svelte';
   import SearchPalette from './SearchPalette.svelte';
   import { live } from '../lib/live.svelte';
@@ -77,6 +77,7 @@
     <a href={symbolTabHref} class:active={view === 'symbol' || (view === 'home' && !showScreens)}>Symbol</a>
     <a href={flowHref()} class:active={view === 'flow'}>Flow</a>
     <a href={deadHref()} class:active={view === 'dead'}>Dead code</a>
+    <a href={constraintsHref()} class:active={view === 'constraints'}>Constraints</a>
   </nav>
 
   <SearchPalette bind:this={search} />

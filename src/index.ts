@@ -11,6 +11,7 @@ import * as path from 'path';
 import {
   Node,
   NodeKind,
+  ConstraintMetadata,
   Edge,
   FileRecord,
   ExtractionResult,
@@ -2464,6 +2465,16 @@ export class CodeGraph {
   /** The rules the given files state, the tiers' disagreements and the violation paths, as a markdown section within a budget. */
   getConstraintReport(options: ConstraintReportOptions): ConstraintReport {
     return buildConstraintReport(this.queries, options);
+  }
+
+  /** Every indexed constraint with its source node, in file and line order. */
+  getConstraints(): Array<{ node: Node; constraint: ConstraintMetadata }> {
+    return this.queries.getConstraints();
+  }
+
+  /** Constraint nodes in the given indexed files, with their metadata. */
+  getConstraintsInFiles(filePaths: readonly string[]): Array<{ node: Node; constraint: ConstraintMetadata }> {
+    return this.queries.getConstraintsInFiles(filePaths);
   }
 
   /**

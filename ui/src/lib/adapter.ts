@@ -30,6 +30,7 @@
 
 import type {
   WireDeadCode,
+  WireConstraints,
   WireEntryPoints,
   WireFilePayload,
   WireFileCodePayload,
@@ -147,6 +148,15 @@ export interface DeadCodeRequest {
   includeGenerated?: boolean;
 }
 
+export interface ConstraintsRequest {
+  query?: string;
+  tier?: 'db' | 'type' | 'value';
+  offset?: number;
+  limit?: number;
+  /** Include the full redacted report for one indexed project-relative file. */
+  file?: string;
+}
+
 /**
  * A trail to save: a name, an optional note, and the walk as ids.
  *
@@ -235,6 +245,8 @@ export interface GraphAdapter {
   entryPoints(request?: EntryPointsRequest, signal?: AbortSignal): Promise<WireEntryPoints>;
   /** Symbols nothing reaches, grouped by file, with every exclusion counted. */
   deadCode(request?: DeadCodeRequest, signal?: AbortSignal): Promise<WireDeadCode>;
+  /** Constraint inventory and (for one file) its full tier/mismatch report. */
+  constraints?(request?: ConstraintsRequest, signal?: AbortSignal): Promise<WireConstraints>;
   /**
    * The reader's saved trails, each hop re-resolved against the current graph.
    *
@@ -441,6 +453,16 @@ export function createHttpAdapter(options: HttpAdapterOptions = {}): GraphAdapte
       if (request.includeTests) params.set('tests', '1');
       if (request.includeGenerated) params.set('generated', '1');
       return getJson<WireDeadCode>(`api/deadcode${query(params)}`, signal);
+    },
+
+    constraints(request = {}, signal) {
+      const params = new URLSearchParams();
+      if (request.query !== undefined) params.set('q', request.query);
+      if (request.tier) params.set('tier', request.tier);
+      if (request.offset !== undefined) params.set('offset', String(request.offset));
+      if (request.limit !== undefined) params.set('limit', String(request.limit));
+      if (request.file !== undefined) params.set('file', request.file);
+      return getJson<WireConstraints>(`api/constraints${query(params)}`, signal);
     },
 
     trails: (signal) => getJson<WireTrails>('api/trails', signal),
