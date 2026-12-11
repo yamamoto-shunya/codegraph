@@ -14,6 +14,7 @@ import { parentPort } from 'worker_threads';
 import * as path from 'path';
 import { extractFromSource } from './tree-sitter';
 import { detectLanguage, loadGrammarsForLanguages, resetParser } from './grammars';
+import { mayHoldConstraints } from './constraints';
 import { tryKernelExtractRaw } from './kernel';
 import { kernelMintsCppMacroMethods } from './kernel';
 import { commonJsRequireRefs } from './commonjs-requires';
@@ -112,8 +113,11 @@ parentPort!.on('message', async (msg: { type: string; id?: number; filePath?: st
               language
             ).some((fw) => !!fw.extract)
           : false;
+      // A file that could hold a rule is read for it after extraction (constraints/index.ts), which
+      // needs the decoded nodes: the same reason a framework extractor sends a file the long way.
       if (
         !frameworksNeedDecode &&
+        !mayHoldConstraints(language, content!) &&
         !(language === 'cpp' && !kernelMintsCppMacroMethods(language) && mayDefineCppMacroMethods(content!)) &&
         language !== 'cfscript'
       ) {

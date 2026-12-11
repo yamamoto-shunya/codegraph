@@ -5,6 +5,7 @@
  * knowledge graph from any codebase.
  */
 
+import { buildConstraintReport, type ConstraintReport, type ConstraintReportOptions } from './graph/constraint-report';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -2459,6 +2460,11 @@ export class CodeGraph {
   // ===========================================================================
   // Node Operations
   // ===========================================================================
+
+  /** The rules the given files state, the tiers' disagreements and the violation paths, as a markdown section within a budget. */
+  getConstraintReport(options: ConstraintReportOptions): ConstraintReport {
+    return buildConstraintReport(this.queries, options);
+  }
 
   /**
    * Get a node by ID

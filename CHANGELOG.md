@@ -14,6 +14,18 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### New Features
 
+- CodeGraph now reads the rules a project states on its fields: TypeScript and React guards, Zod schemas, string unions and form inputs, Kotlin Bean Validation, `require` / `check` and `when`, MySQL `CREATE TABLE` / `ALTER TABLE` columns and checks, and jOOQ tables and their enums.
+- The same field is tied across layers (a form, a request class, a database column), and a differing length, range or set of allowed values between them is reported.
+- For the database layer, jOOQ is preferred, then a schema snapshot file, then the migrations folded in version order, so old migrations no longer count twice; dropped and renamed tables are followed.
+- `codegraph_explore` and `codegraph_impact` accept `includeConstraints` to add these rules, mismatches and what a violation does, and `summaryOnly` for the rules without source. Both are off by default, and a field named like a secret never has its value printed.
+- A `.sql` file is now indexed for the rules in it, and it no longer shows up in the answer to a question that did not ask for constraints. Re-index once to pick the rules up.
+- Primary and unique keys are read from MySQL `CREATE TABLE`, `ALTER TABLE ... ADD`, `CREATE UNIQUE INDEX` and the dropping of them, and from the keys of a jOOQ table class, and are listed with the table.
+- Kotlin Valiktor rules (`validate(Segment::description).hasSize(0, MAX)`, `isBetween`, `isNotBlank`, `matches` and the like) are read as rules on the field, with a literal or a `const val` of the same file as the argument.
+- Yup schemas (`yup.string().required().max(20)`, `min`, `oneOf`, `matches`) are read as rules on the form field, and a Kotlin rule on the wrapped value of a value class (`SegmentNameJa`) is tied to the column it is part of.
+- Rules in more places: react-hook-form `rules` and `register`, MUI `maxLength` props, yup methods a project adds itself, the names of yup `.test` and `.when` checks, and whether each field of a GraphQL `input` type is required.
+- The constraint section is about what the question names: a table or field it mentions is shown whole, and a large schema dump contributes only that, with a line saying how much it left out. An index built before these rules were read says so, instead of reporting no constraints.
+- A limit a form writes as a named constant (`items.length > MAX_ITEMS`, the constant imported from another file) or as a flag it sets (`exceedMaxRows: rows.length > 19`) is now read as a rule and compared with the same field in Kotlin, so a form that stops at 19 where the model allows 20 is reported. A Kotlin wrapper around a list (`values`) is named after the wrapper. Re-index once to pick them up.
+- The constraint section keeps room for the rules of every tier instead of filling it with database columns, and leaves out cross-tier mismatches about fields the question does not name, with a line saying how many.
 - Svelte components are now read by the native engine, with the same results as before.
 - Vue single-file components are now read by the native engine, with the same results as before.
 - Astro components are now read by the native engine, with the same results as before.

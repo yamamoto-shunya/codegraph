@@ -88,10 +88,10 @@ pub const STRING_FORM: [&str; 1] = ["resolveImportPath"];
 /// The languages `resolveImportPath`'s gate passes (`LANGUAGES` of types.ts):
 /// any other string would index `EXTENSION_RESOLUTION` with a name such as
 /// `constructor`, which the reference reads from `Object.prototype`.
-pub const KNOWN_LANGUAGES: [&str; 42] = [
+pub const KNOWN_LANGUAGES: [&str; 44] = [
     "typescript", "javascript", "tsx", "jsx", "arkts", "python", "go", "rust", "java", "c", "cpp", "csharp", "razor", "php", "ruby", "swift",
     "kotlin", "dart", "svelte", "vue", "astro", "liquid", "pascal", "scala", "lua", "luau", "objc", "r", "solidity", "nix", "yaml", "twig", "xml",
-    "properties", "cfml", "cfscript", "cfquery", "cobol", "vbnet", "erlang", "terraform", "unknown",
+    "properties", "cfml", "cfscript", "cfquery", "cobol", "vbnet", "erlang", "terraform", "sql", "graphql", "unknown",
 ];
 
 /// What a string-form function answers: a string, null, or why it defers.

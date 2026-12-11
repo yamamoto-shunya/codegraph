@@ -33,6 +33,9 @@ import {
 } from './languages/dart';
 import { cfmlConstructedComponent, cfmlCreatedComponent, isCfIncludeCall } from './languages/cfscript';
 import { LiquidExtractor } from './liquid-extractor';
+import { extractSqlConstraints } from './constraints/sql';
+import { extractGraphqlConstraints } from './constraints/graphql';
+import { appendConstraints } from './constraints';
 import { RazorExtractor } from './razor-extractor';
 import { SvelteExtractor } from './svelte-extractor';
 import { AstroExtractor } from './astro-extractor';
@@ -11064,6 +11067,14 @@ export function extractFromSource(
     // LiquidExtractor otherwise, the reference and the fallback when the
     // kernel defers.
     result = tryKernelExtract(filePath, source, 'liquid') ?? new LiquidExtractor(filePath, source).extract();
+  } else if (detectedLanguage === 'sql') {
+    // MySQL DDL: the columns a migration defines and the bounds each one states
+    // (constraints/sql.ts). No grammar, and the native kernel does not take it.
+    result = extractSqlConstraints(filePath, source);
+  } else if (detectedLanguage === 'graphql') {
+    // GraphQL SDL: what each field of an `input` type must carry (constraints/graphql.ts). No grammar,
+    // and the native kernel does not take it.
+    result = extractGraphqlConstraints(filePath, source);
   } else if (detectedLanguage === 'razor') {
     // ASP.NET Razor (.cshtml) / Blazor (.razor) markup: read whole by the
     // native kernel where it routes (a document, kernel/index.ts), and by the
@@ -11132,6 +11143,10 @@ export function extractFromSource(
       appendCppMacroMethods(result, filePath, source, (text) => (preParse ? preParse(text, filePath) : text));
     }
   }
+
+  // The rules a file states (bounds on a field, what a violation does), read from
+  // the file again; a file that cannot hold one is not parsed (constraints/index.ts).
+  appendConstraints(result, filePath, source, detectedLanguage);
 
   // Framework-specific extraction (routes, middleware, etc.)
   if (frameworkNames && frameworkNames.length > 0) {

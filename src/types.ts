@@ -43,6 +43,7 @@ export const NODE_KINDS = [
   'route',
   'component',
   'union',
+  'constraint',      // A value / type / DB constraint; id is `constraint:<hash>`
 ] as const;
 
 export type NodeKind = (typeof NODE_KINDS)[number];
@@ -75,6 +76,10 @@ export const EDGE_KINDS = [
   'overrides',       // Method overrides parent method
   'decorates',       // Decorator applied to symbol
   'navigates',       // Navigates to a screen/route (Expo Router `router.push('/x')`)
+  'constrains',      // Constraint → the symbol / field / column it bounds
+  'validates',       // Schema / validator / DTO → the function or component it guards
+  'deviates_to',     // Constraint → the throw / early return / 4xx response a violation reaches
+  'maps_to',         // Cross-tier link between constraints on one field (UI ↔ API ↔ DB)
 ] as const;
 
 export type EdgeKind = (typeof EDGE_KINDS)[number];
@@ -125,6 +130,8 @@ export const LANGUAGES = [
   'vbnet',
   'erlang',
   'terraform',
+  'sql',
+  'graphql',
   'unknown',
 ] as const;
 
@@ -214,6 +221,79 @@ export interface Node {
    * (search/object-member-names.ts); a node read from the index never has it.
    */
   objectMembers?: ObjectMemberNames;
+
+  /**
+   * What a `constraint` node states: set by extraction and stored beside the
+   * node (`constraint_metadata`); a node read from the index never has it.
+   * Read through QueryBuilder.getConstraints.
+   */
+  constraint?: ConstraintMetadata;
+}
+
+export type ConstraintTier = 'value' | 'type' | 'db';
+
+export type ConstraintRuleKind =
+  | 'length'
+  | 'range'
+  | 'pattern'
+  | 'nullable'
+  | 'enum'
+  | 'type_guard'
+  | 'schema'
+  | 'custom_guard'
+  | 'unique'
+  | 'primary_key';
+
+/** The bounds a constraint states; a key is present only when the source states it. */
+export interface ConstraintBounds {
+  minLength?: number;
+  maxLength?: number;
+  min?: number;
+  max?: number;
+  pattern?: string;
+  nullable?: boolean;
+  required?: boolean;
+  allowedValues?: string[];
+  enumValues?: string[];
+}
+
+export interface ConstraintMetadata {
+  tier: ConstraintTier;
+  ruleKind: ConstraintRuleKind;
+  /** The field as the source writes it (`invoiceCode`, `invoice_code`). */
+  targetSymbol: string;
+  /** snake_case identity shared across layers (`invoice_code`). */
+  normalizedTarget: string;
+  /** The source text of the rule, one line, cut at 200 characters. */
+  expression: string;
+  normalized: ConstraintBounds;
+  /** How the rule was read: `if-guard`, `comparison-flag`, `zod`, `jsx-attr`, `union-type`, `bean-validation`, `require`, `when`, `jooq`, `ddl`. */
+  origin: string;
+  /** The class, schema or table the field belongs to (`InvoiceRequest`, `InvoiceSchema`, `invoices`). */
+  owner?: string;
+  /** The declared type of the field, as written (`String`, `String?`, `Int`). */
+  valueType?: string;
+  /** DB tier: the DDL statement (`CREATE TABLE`, `ALTER TABLE MODIFY`, `ALTER TABLE DROP COLUMN`) and the column's SQL type. */
+  statement?: string;
+  /** DB tier: the column a `CHANGE` or `RENAME COLUMN` statement renamed. */
+  renamedFrom?: string;
+  sqlType?: string;
+  /** DB tier, jOOQ: the generated enum class a column's values come from (`XxxStatus`); its literals sit on the `jooq-enum` constraint of that class. */
+  enumType?: string;
+  /** TypeScript, yup: methods of the chain the project defines itself (`alphanumericWithSymbols`); their patterns are read from the `yup-method` rule that defines them, where all rules are known. */
+  customMethods?: string[];
+  /** TypeScript, yup: `.test('name', …)` and `.when('field', …)` callbacks, which state a rule in code that is not read; named so that the field is known to have one. */
+  customChecks?: string[];
+  /** Kotlin: the rule is on the `value` of a value class, so the field it bounds is named by the class (`SegmentNameJa`), and joins the field of an owner it is a part of (`name_ja` of `segments`). */
+  valueObject?: boolean;
+  /** TypeScript: the bound is a named constant the file does not define (`items.length > MAX_ITEMS`, `MAX_ITEMS` imported); its number is read from the project's constant of that name when the rules are read, and `offset` is what the comparison adds to it (`>=` is -1). */
+  boundRef?: { name: string; bound: 'minLength' | 'maxLength' | 'min' | 'max'; offset: number };
+  /** DB tier, `unique` / `primary_key` rules: the columns of the key, in key order, and the key's name when it has one. */
+  keyColumns?: string[];
+  keyName?: string;
+  /** What a violation does (`throw ValidationError(...)`, `return 400`) and where. */
+  deviationAction?: string;
+  deviationLine?: number;
 }
 
 /** A declaration's listed members: see search/object-member-names.ts for both strings. */

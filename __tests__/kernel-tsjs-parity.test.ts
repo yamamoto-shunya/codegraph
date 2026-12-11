@@ -42,12 +42,21 @@ const REAL_SOURCES = [
   'src/mcp/tools.ts',
 ];
 
+const CONSTRAINT_EDGES = new Set(['constrains', 'validates', 'deviates_to', 'maps_to']);
+
+// The rules a file states are read after either engine has finished it (extractFromSource), from a
+// second parse; they are not the engine's output, so parity of the engines leaves them out.
 function canon(result: ExtractionResult): { nodes: string[]; edges: string[]; refs: string[] } {
+  const ruleIds = new Set(result.nodes.filter((n) => n.kind === 'constraint').map((n) => n.id));
   return {
     nodes: result.nodes
+      .filter((n) => n.kind !== 'constraint')
       .map(({ updatedAt: _u, ...n }) => JSON.stringify(n, Object.keys(n).sort()))
       .sort(),
-    edges: result.edges.map((e) => JSON.stringify(e, Object.keys(e).sort())).sort(),
+    edges: result.edges
+      .filter((e) => !CONSTRAINT_EDGES.has(e.kind) && !ruleIds.has(e.source) && !ruleIds.has(e.target))
+      .map((e) => JSON.stringify(e, Object.keys(e).sort()))
+      .sort(),
     refs: result.unresolvedReferences
       .map((r) => JSON.stringify(r, Object.keys(r).sort()))
       .sort(),

@@ -236,6 +236,9 @@ trigger labels are read: PHP, Ruby, Rust, Scala, Dart, Erlang, Lua, Luau, R,
 Solidity, COBOL, CFML, VB.NET, Nix, Terraform, Pascal/Delphi, Liquid, Razor,
 Twig, ArkTS, and the `.svelte` / `.vue` / `.astro` template languages.
 
+(Constraint extraction — the rules a project states on its fields, a separate axis from `WHEN` — is
+TypeScript/JS, Kotlin, MySQL DDL and jOOQ: see `constraint-graph.md`.)
+
 A language with no rules yields **nothing**, never a wrong label — that is the
 design, so an absent row here is a missing feature, not a bug.
 

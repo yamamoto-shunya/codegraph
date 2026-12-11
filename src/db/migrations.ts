@@ -10,7 +10,7 @@ import { referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './referen
 /**
  * Current schema version
  */
-export const CURRENT_SCHEMA_VERSION = 17;
+export const CURRENT_SCHEMA_VERSION = 18;
 
 /**
  * Migration definition
@@ -354,6 +354,41 @@ const migrations: Migration[] = [
       } catch {
         // No FTS5 in this build.
       }
+    },
+  },
+  {
+    version: 18,
+    description: 'Add constraint_metadata, its indexes and the v_constraints view',
+    up: (db) => {
+      // DDL only, instant on a database of any size: a migrated database holds no
+      // constraint nodes until its files are re-indexed. Keep the definitions in
+      // lockstep with schema.sql.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS constraint_metadata (
+            node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+            metadata TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_constraint_tier ON constraint_metadata(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.tier') END);
+        CREATE INDEX IF NOT EXISTS idx_constraint_target ON constraint_metadata(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.normalizedTarget') END);
+        CREATE INDEX IF NOT EXISTS idx_edges_deviates_to ON edges(source, target)
+            WHERE kind = 'deviates_to';
+        CREATE VIEW IF NOT EXISTS v_constraints AS
+        SELECT
+            n.id AS id,
+            n.name AS name,
+            n.file_path AS file_path,
+            n.start_line AS start_line,
+            CASE WHEN json_valid(c.metadata) THEN json_extract(c.metadata, '$.tier') END AS tier,
+            CASE WHEN json_valid(c.metadata) THEN json_extract(c.metadata, '$.ruleKind') END AS rule_kind,
+            CASE WHEN json_valid(c.metadata) THEN json_extract(c.metadata, '$.normalizedTarget') END AS normalized_target,
+            CASE WHEN json_valid(c.metadata) THEN json_extract(c.metadata, '$.normalized') END AS normalized_json,
+            e.target AS deviation_target_id,
+            CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.action') END AS deviation_action
+        FROM nodes n
+        LEFT JOIN constraint_metadata c ON c.node_id = n.id
+        LEFT JOIN edges e ON e.source = n.id AND e.kind = 'deviates_to'
+        WHERE n.kind = 'constraint';
+      `);
     },
   },
 ];

@@ -39,6 +39,7 @@ import type { Node, Edge, SearchResult, Subgraph, NodeKind, Language } from '../
 import { isTestFile, isTestPath, normalizeNameToken, splitAtCjkSwitches, isQueryNameToken } from '../search/query-utils';
 import { groupDefinitions, isQualifiedSymbol, lastQualifierPart, matchesSymbol, qualifiedSymbolMatches } from '../graph/symbol-lookup';
 import { goPackageReaderFor } from '../graph/go-package';
+import { queryWords } from '../graph/constraint-tiers';
 import {
   extractQueryPaths,
   queryMightContainPaths,
@@ -1949,6 +1950,16 @@ export const tools: ToolDefinition[] = [
           description: 'How many levels of dependencies to traverse (default: 2)',
           default: 2,
         },
+        includeConstraints: {
+          type: 'boolean',
+          description: 'Also list the validation rules (length / range / enum / nullable bounds, DB columns) on the affected files, where the tiers disagree, and what a violation does. Default false.',
+          default: false,
+        },
+        summaryOnly: {
+          type: 'boolean',
+          description: 'With includeConstraints: return the affected files and the constraint report only. Default false.',
+          default: false,
+        },
         projectPath: projectPathProperty,
       },
       required: ['symbol'],
@@ -2010,6 +2021,16 @@ export const tools: ToolDefinition[] = [
         maxFiles: {
           type: 'number',
           description: 'Maximum number of files to return source from, 1–20. Omit it to use a default sized to the project (4 files below 150 indexed files, 5 below 500, 8 otherwise). Total output is also capped by characters (about 13K–24K by project size), so a higher maxFiles spreads that budget over more files rather than returning more text.',
+        },
+        includeConstraints: {
+          type: 'boolean',
+          description: 'Also append the validation rules (length / range / enum / nullable bounds, DB columns) of the files shown, where the tiers disagree about a field, and what a violation does. It takes a share of the output budget; the source is shortened to make room. Default false.',
+          default: false,
+        },
+        summaryOnly: {
+          type: 'boolean',
+          description: 'Instead of source: the files and symbols the query finds, with their constraint report. Implies includeConstraints. Default false.',
+          default: false,
         },
         projectPath: projectPathProperty,
       },
@@ -3643,7 +3664,7 @@ export class ToolHandler {
       case 'codegraph_callers': return await this.handleCallers(args);
       case 'codegraph_callees': return await this.handleCallees(args);
       case 'codegraph_impact': return await this.handleImpact(args);
-      case 'codegraph_explore': return await this.handleExplore(args);
+      case 'codegraph_explore': return await this.exploreWithConstraints(args);
       case 'codegraph_node': return await this.handleNode(args);
       case 'codegraph_files': return await this.handleFiles(args);
       default: return this.errorResult(`Unknown tool: ${toolName}`);
@@ -3889,6 +3910,52 @@ export class ToolHandler {
   /**
    * Handle codegraph_impact
    */
+  /**
+   * `codegraph_explore` with the constraint section a caller asked for (`includeConstraints`,
+   * `summaryOnly`). Without either it is `handleExplore` untouched. With one the section's room
+   * is taken off the source's budget first, so the rules are not pushed out by source and the source
+   * does not outgrow the tier; the section never turns an answer into an error.
+   */
+  private async exploreWithConstraints(args: Record<string, unknown>): Promise<ToolResult> {
+    const summaryOnly = args.summaryOnly === true;
+    if (!summaryOnly && args.includeConstraints !== true) return this.handleExplore(args);
+    const rawQuery = this.validateString(args.query, 'query');
+    if (typeof rawQuery !== 'string') return rawQuery;
+    const cg = this.getCodeGraph(args.projectPath as string | undefined);
+
+    let budget: ExploreOutputBudget;
+    try {
+      budget = getExploreOutputBudget(cg.getStats().fileCount);
+    } catch {
+      budget = getExploreOutputBudget(Infinity);
+    }
+    budget = cappedExploreBudget(budget, process.env.CODEGRAPH_EXPLORE_MAX_CHARS);
+    const reserve = clamp(Math.round(budget.maxOutputChars * 0.25), 1500, 6000);
+
+    if (summaryOnly) {
+      const found = cg.searchNodes(normalizeQuerySpelling(rawQuery), { limit: 40 });
+      const files = [...new Set(found.map((r) => r.node.filePath))].slice(0, 12);
+      const byFile = new Map<string, string[]>();
+      for (const r of found) {
+        const names = byFile.get(r.node.filePath) ?? [];
+        if (names.length < 8 && !names.includes(`${r.node.name} (${r.node.kind})`)) names.push(`${r.node.name} (${r.node.kind})`);
+        byFile.set(r.node.filePath, names);
+      }
+      const symbols = ['Related symbols:', ...files.map((f) => `- ${f}: ${(byFile.get(f) ?? []).join(', ')}`)];
+      const report = cg.getConstraintReport({ scope: `${files.length} files`, files, maxChars: Math.max(reserve, budget.maxOutputChars - symbols.join('\n').length - 200), mode: 'summary', terms: queryWords(rawQuery) });
+      const text = [report.text.split('\n')[0]!, ...symbols, '', ...report.text.split('\n').slice(1)].join('\n');
+      return this.answerResult(cg, text, files);
+    }
+
+    const result = await this.handleExplore(args, true, reserve);
+    if (result.isError) return result;
+    const files = (result._cgAnswerFiles ?? []).map((f) => f.path);
+    const report = cg.getConstraintReport({ scope: `${files.length} files`, files, maxChars: reserve, terms: queryWords(rawQuery) });
+    const first = result.content[0];
+    if (first && first.type === 'text') first.text = `${first.text}\n\n${report.text}`;
+    return result;
+  }
+
   private async handleImpact(args: Record<string, unknown>): Promise<ToolResult> {
     const symbol = this.validateString(args.symbol, 'symbol');
     if (typeof symbol !== 'string') return symbol;
@@ -3943,10 +4010,32 @@ export class ToolHandler {
       return { nodes: mergedNodes, edges: mergedEdges, roots: defNodes.map((n) => n.id), truncated };
     };
 
+    const wantConstraints = args.includeConstraints === true || args.summaryOnly === true;
+    const constraintRoom = wantConstraints ? 5000 : 0;
+    // The constraint section has its own room: the impact list is cut to leave it.
+    const withConstraints = (text: string): string => {
+      if (!wantConstraints) return this.truncateOutput(text);
+      const report = cg.getConstraintReport({ scope: symbol, files: [...answerPaths], maxChars: constraintRoom, mode: 'explore', terms: queryWords(symbol) });
+      const head = text.length > MAX_OUTPUT_LENGTH - constraintRoom
+        ? `${text.slice(0, MAX_OUTPUT_LENGTH - constraintRoom).replace(/\n[^\n]*$/, '')}\n\n... (impact list truncated)`
+        : text;
+      return `${head}\n\n${report.text}`;
+    };
+
+    if (args.summaryOnly === true) {
+      for (const group of groups) impactOf(group);
+      const paths = [...answerPaths];
+      const report = cg.getConstraintReport({ scope: symbol, files: paths, maxChars: MAX_OUTPUT_LENGTH - 1500, mode: 'summary', terms: queryWords(symbol) });
+      const listed = paths.slice(0, 40).map((p) => `- ${p}`);
+      const more = paths.length > listed.length ? [`- … and ${paths.length - listed.length} more files`] : [];
+      const lines = report.text.split('\n');
+      return this.answerResult(cg, [lines[0]!, `Affected files (${paths.length}):`, ...listed, ...more, '', ...lines.slice(1)].join('\n') + filterNote, answerPaths);
+    }
+
     // Single definition (or same-file overloads): the familiar merged report.
     if (groups.length === 1) {
       const formatted = this.formatImpact(symbol, impactOf(groups[0]!)) + (fileFilter && !filteredOut ? "" : allMatches.note) + filterNote;
-      return this.answerResult(cg, this.truncateOutput(formatted), answerPaths);
+      return this.answerResult(cg, withConstraints(formatted), answerPaths);
     }
 
     // Multiple DISTINCT definitions (#764): a blast radius PER definition —
@@ -3963,7 +4052,7 @@ export class ToolHandler {
         this.formatImpact(`${head.qualifiedName} (${head.filePath}${line})`, impactOf(group))
       );
     }
-    return this.answerResult(cg, this.truncateOutput(sections.join('\n') + filterNote), answerPaths);
+    return this.answerResult(cg, withConstraints(sections.join('\n') + filterNote), answerPaths);
   }
 
   /**
@@ -4736,7 +4825,7 @@ export class ToolHandler {
     }
   }
 
-  private async handleExplore(args: Record<string, unknown>, namedSizing = true): Promise<ToolResult> {
+  private async handleExplore(args: Record<string, unknown>, namedSizing = true, reserveChars = 0): Promise<ToolResult> {
     const rawQuery = this.validateString(args.query, 'query');
     if (typeof rawQuery !== 'string') return rawQuery;
     // One normalization point so the flow-builder, relevance search, and
@@ -4761,6 +4850,8 @@ export class ToolHandler {
       budget = getExploreOutputBudget(Infinity);
     }
     budget = cappedExploreBudget(budget, process.env.CODEGRAPH_EXPLORE_MAX_CHARS);
+    // The room a caller has set aside for its own section comes off the answer, so the two together stay inside the tier.
+    if (reserveChars > 0) budget = heldTo(budget, Math.max(MIN_EXPLORE_CAP_CHARS, budget.maxOutputChars - reserveChars));
     let maxFiles = clamp((args.maxFiles as number) || budget.defaultMaxFiles, 1, 20);
 
     // File paths named in the query become PINNED files: guaranteed admission,
@@ -6105,7 +6196,7 @@ export class ToolHandler {
     // tool-result limit (~25K chars): above it the result is externalized to a
     // file the agent Reads back (a 35K vscode explore did exactly this in the
     // n=4 A/B).
-    const hardCeiling = Math.min(Math.round(budget.maxOutputChars * 1.5), 25000);
+    const hardCeiling = Math.min(Math.round(budget.maxOutputChars * 1.5), 25000 - reserveChars);
     // What the epilogue is OWED — the part of it the loop must not spend (CG-26).
     // Not a flat margin: the old 600 was neither the epilogue's size (1,064 on
     // gin, 2,231 on excalidraw) nor a bound on it, so the loop budgeted for a
@@ -8535,7 +8626,7 @@ export class ToolHandler {
       const held = [...heldByFile].map(([path, ranges]) => ({ path, ranges }));
       const mine = namedSymbolsShown(shownDefs, [...emittedFiles, ...held]);
       if (mine.size < new Set(shownDefs.map((def) => def.name)).size) {
-        const general = await this.handleExplore(args, false);
+        const general = await this.handleExplore(args, false, reserveChars);
         const theirs = namedSymbolsShown(shownDefs, [...(general[EXPLORE_EMISSION_KEY]?.files ?? []), ...held]);
         const generalShowsMore = [...theirs].some((name) => !mine.has(name));
         if (generalShowsMore) return general;

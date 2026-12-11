@@ -17,6 +17,7 @@ import {
   SearchOptions,
   SearchResult,
   NODE_KINDS,
+  ConstraintMetadata,
 } from '../types';
 import { safeJsonParse } from '../utils';
 import { isTestFile, kindBonus, nameMatchBonus, scorePathRelevance } from '../search/query-utils';
@@ -326,18 +327,32 @@ interface NodeStatement {
   iterate(...params: unknown[]): IterableIterator<Node>;
 }
 
-function prepareNodeStatement(db: SqliteDatabase, sql: string): NodeStatement {
+/**
+ * A `constraint` node is a rule, not a symbol: it lives beside the symbols of its file so
+ * its edges and metadata share their lifetime, and no listing, search or name lookup of
+ * symbols may return one. A read by id, and a read of kind `constraint` by name
+ * (`includeConstraints`), still can.
+ */
+const isSymbol = (node: Node): boolean => node.kind !== 'constraint';
+
+function prepareNodeStatement(db: SqliteDatabase, sql: string, includeConstraints = false): NodeStatement {
   const stmt = db.prepare(sql);
   const columns = stmt.rowsAsArrays();
   const toNode = (columns ? arrayToNode(columns) : rowToNode) as (row: unknown) => Node;
   return {
-    all: (...params) => (stmt.all(...params) as unknown[]).map(toNode),
+    all: (...params) => {
+      const nodes = (stmt.all(...params) as unknown[]).map(toNode);
+      return includeConstraints ? nodes : nodes.filter(isSymbol);
+    },
     get: (...params) => {
       const row = stmt.get(...params);
       return row === undefined ? undefined : toNode(row);
     },
     *iterate(...params) {
-      for (const row of stmt.iterate(...params)) yield toNode(row);
+      for (const row of stmt.iterate(...params)) {
+        const node = toNode(row);
+        if (includeConstraints || isSymbol(node)) yield node;
+      }
     },
   };
 }
@@ -843,6 +858,11 @@ export class QueryBuilder {
         [node.id, node.objectMembers.lines, node.objectMembers.names],
       ]);
     }
+    if (node.constraint) {
+      this.runBatched('insertConstraintMetadata', QueryBuilder.INSERT_CONSTRAINT_METADATA, '(?,?)', [
+        [node.id, JSON.stringify(node.constraint)],
+      ]);
+    }
   }
 
   /**
@@ -853,12 +873,15 @@ export class QueryBuilder {
    */
   private static readonly INSERT_OBJECT_MEMBERS = 'INSERT INTO object_members (owner, lines, names) VALUES ';
 
+  /** A constraint's details go in beside its node, as a listed member's do: INSERT OR REPLACE of the node cascaded away the old row. */
+  private static readonly INSERT_CONSTRAINT_METADATA = 'INSERT OR REPLACE INTO constraint_metadata (node_id, metadata) VALUES ';
+
   /** Which node kinds contribute their name to the segment vocabulary — the
    *  single gate shared by insertNode, updateNode, the rebuild page query
    *  (getDistinctNodeNames) and the prune (pruneNameSegmentVocab), so the
    *  write paths can't drift apart. */
   private isSegmentableKind(kind: string): boolean {
-    return kind !== 'file' && kind !== 'import';
+    return kind !== 'file' && kind !== 'import' && kind !== 'constraint';
   }
 
   /** Write `name`'s segments into name_segment_vocab (idempotent). */
@@ -884,6 +907,7 @@ export class QueryBuilder {
       const rows: unknown[][] = [];
       const segmentRows: unknown[][] = [];
       const memberRows: unknown[][] = [];
+      const constraintRows: unknown[][] = [];
       for (const node of nodes) {
         if (!node.id || !node.kind || !node.name || !node.filePath || !node.language) {
           console.error('[CodeGraph] Skipping node with missing required fields:', {
@@ -921,6 +945,7 @@ export class QueryBuilder {
         ]);
         if (this.isSegmentableKind(node.kind)) this.collectNameSegmentRows(node.name, segmentRows);
         if (node.objectMembers) memberRows.push([node.id, node.objectMembers.lines, node.objectMembers.names]);
+        if (node.constraint) constraintRows.push([node.id, JSON.stringify(node.constraint)]);
       }
       this.runBatched(
         'insertNodes',
@@ -941,6 +966,7 @@ export class QueryBuilder {
         segmentRows
       );
       this.runBatched('insertObjectMembers', QueryBuilder.INSERT_OBJECT_MEMBERS, '(?,?,?)', memberRows);
+      this.runBatched('insertConstraintMetadata', QueryBuilder.INSERT_CONSTRAINT_METADATA, '(?,?)', constraintRows);
     })();
   }
 
@@ -1134,7 +1160,7 @@ export class QueryBuilder {
    */
   pruneNameSegmentVocab(): void {
     this.db.exec(
-      "DELETE FROM name_segment_vocab WHERE name NOT IN (SELECT name FROM nodes WHERE kind NOT IN ('file', 'import'))"
+      "DELETE FROM name_segment_vocab WHERE name NOT IN (SELECT name FROM nodes WHERE kind NOT IN ('file', 'import', 'constraint'))"
     );
     this.segmentedNames.clear();
   }
@@ -1153,7 +1179,7 @@ export class QueryBuilder {
    *  insertNode). */
   getDistinctNodeNames(limit: number, offset: number): string[] {
     const rows = this.db
-      .prepare("SELECT DISTINCT name FROM nodes WHERE kind NOT IN ('file', 'import') ORDER BY name LIMIT ? OFFSET ?")
+      .prepare("SELECT DISTINCT name FROM nodes WHERE kind NOT IN ('file', 'import', 'constraint') ORDER BY name LIMIT ? OFFSET ?")
       .all(limit, offset) as Array<{ name: string }>;
     return rows.map((r) => r.name);
   }
@@ -1480,7 +1506,10 @@ export class QueryBuilder {
       const rows = this.db
         .prepare(`SELECT * FROM nodes WHERE file_path IN (${placeholders})`)
         .all(...chunk) as NodeRow[];
-      for (const row of rows) out.push(rowToNode(row));
+      for (const row of rows) {
+        const node = rowToNode(row);
+        if (isSymbol(node)) out.push(node);
+      }
     }
     return out;
   }
@@ -1725,9 +1754,110 @@ export class QueryBuilder {
   /**
    * Get all nodes of a specific kind
    */
+  /**
+   * Every constraint node with what it states, in file and line order. A row
+   * whose details are not valid JSON is left out rather than guessed at.
+   */
+  getConstraints(): Array<{ node: Node; constraint: ConstraintMetadata }> {
+    const rows = this.db.prepare(
+      `SELECT n.*, c.metadata AS constraint_json FROM nodes n JOIN constraint_metadata c ON c.node_id = n.id
+       WHERE n.kind = 'constraint' ORDER BY n.file_path, n.start_line, n.id`
+    ).all() as Array<NodeRow & { constraint_json: string }>;
+    const out: Array<{ node: Node; constraint: ConstraintMetadata }> = [];
+    for (const row of rows) {
+      const constraint = safeJsonParse<ConstraintMetadata | undefined>(row.constraint_json, undefined);
+      if (constraint && typeof constraint === 'object' && typeof constraint.tier === 'string') out.push({ node: rowToNode(row), constraint });
+    }
+    return this.resolveBoundRefs(out);
+  }
+
+  /**
+   * A rule whose bound is a constant another file defines (`items.length > MAX_ITEMS`) takes the number
+   * from the project's constant of that name: the nearest one by path when several files define it. A
+   * rule whose constant is not found, or is not a plain number, is left out: it states no bound.
+   */
+  private resolveBoundRefs(entries: Array<{ node: Node; constraint: ConstraintMetadata }>): Array<{ node: Node; constraint: ConstraintMetadata }> {
+    const names = [...new Set(entries.map((e) => e.constraint.boundRef?.name).filter((n): n is string => n !== undefined))];
+    if (names.length === 0) return entries;
+    const found = new Map<string, Array<{ file: string; value: number }>>();
+    for (let i = 0; i < names.length; i += 300) {
+      const chunk = names.slice(i, i + 300);
+      const rows = this.db.prepare(
+        `SELECT name, signature, file_path FROM nodes WHERE kind = 'constant' AND name IN (${chunk.map(() => '?').join(',')})`
+      ).all(...chunk) as Array<{ name: string; signature: string | null; file_path: string }>;
+      for (const r of rows) {
+        const m = /^=\s*(-?\d[\d_]*(?:\.\d+)?)\s*(?:as const)?;?\s*$/.exec(r.signature ?? '');
+        if (!m) continue;
+        const list = found.get(r.name) ?? [];
+        list.push({ file: r.file_path, value: Number(m[1]!.replace(/_/g, '')) });
+        found.set(r.name, list);
+      }
+    }
+    const shared = (a: string, b: string): number => {
+      const x = a.split('/');
+      const y = b.split('/');
+      let n = 0;
+      while (n < x.length && n < y.length && x[n] === y[n]) n++;
+      return n;
+    };
+    const out: Array<{ node: Node; constraint: ConstraintMetadata }> = [];
+    for (const e of entries) {
+      const ref = e.constraint.boundRef;
+      if (!ref) {
+        out.push(e);
+        continue;
+      }
+      const candidates = found.get(ref.name);
+      if (!candidates || candidates.length === 0) continue;
+      const best = candidates.reduce((a, b) => (shared(b.file, e.node.filePath) > shared(a.file, e.node.filePath) ? b : a));
+      out.push({ node: e.node, constraint: { ...e.constraint, normalized: { ...e.constraint.normalized, [ref.bound]: best.value + ref.offset } } });
+    }
+    return out;
+  }
+
+  /** The constraint nodes of the given files, with their details; the rules a scope of files states. */
+  getConstraintsInFiles(filePaths: readonly string[]): Array<{ node: Node; constraint: ConstraintMetadata }> {
+    const out: Array<{ node: Node; constraint: ConstraintMetadata }> = [];
+    for (let i = 0; i < filePaths.length; i += 400) {
+      const chunk = filePaths.slice(i, i + 400);
+      const rows = this.db.prepare(
+        `SELECT n.*, c.metadata AS constraint_json FROM nodes n JOIN constraint_metadata c ON c.node_id = n.id
+         WHERE n.kind = 'constraint' AND n.file_path IN (${chunk.map(() => '?').join(',')}) ORDER BY n.file_path, n.start_line, n.id`
+      ).all(...chunk) as Array<NodeRow & { constraint_json: string }>;
+      for (const row of rows) {
+        const constraint = safeJsonParse<ConstraintMetadata | undefined>(row.constraint_json, undefined);
+        if (constraint && typeof constraint === 'object' && typeof constraint.tier === 'string') out.push({ node: rowToNode(row), constraint });
+      }
+    }
+    return this.resolveBoundRefs(out);
+  }
+
+  /** Edges of the given kinds with either end among `ids`. */
+  getEdgesTouching(ids: readonly string[], kinds: readonly EdgeKind[]): Edge[] {
+    const out: Edge[] = [];
+    const seen = new Set<number>();
+    const kindList = kinds.map(() => '?').join(',');
+    for (let i = 0; i < ids.length; i += 300) {
+      const chunk = ids.slice(i, i + 300);
+      const marks = chunk.map(() => '?').join(',');
+      const rows = this.db.prepare(
+        `SELECT * FROM edges WHERE kind IN (${kindList}) AND (source IN (${marks}) OR target IN (${marks}))`
+      ).all(...kinds, ...chunk, ...chunk) as EdgeRow[];
+      for (const row of rows) {
+        const key = (row as EdgeRow & { id?: number }).id;
+        if (key !== undefined) {
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        out.push(rowToEdge(row));
+      }
+    }
+    return out;
+  }
+
   getNodesByKind(kind: NodeKind): Node[] {
     if (!this.stmts.getNodesByKind) {
-      this.stmts.getNodesByKind = prepareNodeStatement(this.db, 'SELECT * FROM nodes WHERE kind = ? ORDER BY file_path, start_line, id');
+      this.stmts.getNodesByKind = prepareNodeStatement(this.db, 'SELECT * FROM nodes WHERE kind = ? ORDER BY file_path, start_line, id', true);
     }
     return this.stmts.getNodesByKind.all(kind);
   }
@@ -1745,7 +1875,7 @@ export class QueryBuilder {
     // Synthesis uses first/last-match precedence and caps: insertion order
     // changes on sync. idx_nodes_kind streams this canonical order without
     // materializing/sorting all of a large project's methods in memory.
-    yield* prepareNodeStatement(this.db, 'SELECT * FROM nodes WHERE kind = ? ORDER BY file_path, start_line, id').iterate(kind);
+    yield* prepareNodeStatement(this.db, 'SELECT * FROM nodes WHERE kind = ? ORDER BY file_path, start_line, id', true).iterate(kind);
   }
 
   /**
@@ -1787,7 +1917,7 @@ export class QueryBuilder {
    * Get all nodes in the database
    */
   getAllNodes(): Node[] {
-    const rows = this.db.prepare('SELECT * FROM nodes').all() as NodeRow[];
+    const rows = this.db.prepare("SELECT * FROM nodes WHERE kind != 'constraint'").all() as NodeRow[];
     return rows.map(rowToNode);
   }
 
@@ -1991,6 +2121,11 @@ export class QueryBuilder {
    * 3. Score results based on match quality
    */
   searchNodes(query: string, options: SearchOptions = {}): SearchResult[] {
+    const results = this.searchAllNodes(query, options);
+    return options.kinds?.includes('constraint') || /\bkind:constraint\b/i.test(query) ? results : results.filter((r) => isSymbol(r.node));
+  }
+
+  private searchAllNodes(query: string, options: SearchOptions): SearchResult[] {
     const { limit = 100, offset = 0 } = options;
 
     // Parse field-qualified bits out of the raw query (kind:, lang:,
@@ -2299,7 +2434,7 @@ export class QueryBuilder {
         EXISTS (SELECT 1 FROM nodes_fts WHERE nodes_fts MATCH pattern)${vocab ? `
         OR EXISTS (
           SELECT 1 FROM name_segment_vocab v WHERE v.segment = word
-          AND EXISTS (SELECT 1 FROM nodes n WHERE n.name = v.name AND n.kind NOT IN ('file', 'import'))
+          AND EXISTS (SELECT 1 FROM nodes n WHERE n.name = v.name AND n.kind NOT IN ('file', 'import', 'constraint'))
         )` : ''}
       ) AS matched FROM words
     `).all(...checked.flatMap(w => [w, `{name qualified_name signature docstring} : "${w}"*`])) as
@@ -2309,13 +2444,13 @@ export class QueryBuilder {
       SELECT name FROM (
         SELECT v.name FROM name_segment_vocab v
         WHERE v.segment IN (${checked.map(() => '?').join(', ')})
-        AND EXISTS (SELECT 1 FROM nodes n WHERE n.name = v.name AND n.kind NOT IN ('file', 'import'))
+        AND EXISTS (SELECT 1 FROM nodes n WHERE n.name = v.name AND n.kind NOT IN ('file', 'import', 'constraint'))
         LIMIT 12
       )
       UNION ALL` : ''}
       SELECT name FROM (
         SELECT n.name FROM nodes_fts JOIN nodes n ON n.rowid = nodes_fts.rowid
-        WHERE nodes_fts MATCH ? AND n.kind NOT IN ('file', 'import')
+        WHERE nodes_fts MATCH ? AND n.kind NOT IN ('file', 'import', 'constraint')
         LIMIT 12
       )
     `).all(...(vocab ? checked : []), `name : (${checked.map(w => `"${w}"*`).join(' OR ')})`) as Array<{ name: string }>;
@@ -2544,6 +2679,11 @@ export class QueryBuilder {
    * @returns SearchResult array with exact matches scored at 1.0
    */
   findNodesByExactName(names: string[], options: SearchOptions = {}): SearchResult[] {
+    const results = this.findAllNodesByExactName(names, options);
+    return options.kinds?.includes('constraint') ? results : results.filter((r) => isSymbol(r.node));
+  }
+
+  private findAllNodesByExactName(names: string[], options: SearchOptions): SearchResult[] {
     if (names.length === 0) return [];
 
     const { kinds, languages, limit = 50 } = options;
@@ -2792,6 +2932,14 @@ export class QueryBuilder {
   findNodesByNameSubstring(
     substring: string,
     options: SearchOptions & { excludePrefix?: boolean } = {}
+  ): SearchResult[] {
+    const results = this.findAllNodesByNameSubstring(substring, options);
+    return options.kinds?.includes('constraint') ? results : results.filter((r) => isSymbol(r.node));
+  }
+
+  private findAllNodesByNameSubstring(
+    substring: string,
+    options: SearchOptions & { excludePrefix?: boolean }
   ): SearchResult[] {
     const { kinds, languages, limit = 30, excludePrefix } = options;
 
@@ -4601,12 +4749,12 @@ export class QueryBuilder {
     for (let i = 0; i < unique.length; i += SQLITE_PARAM_CHUNK_SIZE) {
       const chunk = unique.slice(i, i + SQLITE_PARAM_CHUNK_SIZE);
       const placeholders = chunk.map(() => '?').join(',');
-      // `file`/`import`/`export`/`parameter` are structural bookkeeping, not
-      // things the file declares, so they neither qualify nor disqualify.
+      // `file`/`import`/`export`/`parameter` are structural bookkeeping, and a `constraint` is a rule
+      // about a declaration, not a declaration: none of them is something the file declares, so they neither qualify nor disqualify.
       const rows = this.db
         .prepare(`
           SELECT n.file_path AS file_path,
-                 SUM(CASE WHEN n.kind NOT IN ('file','import','export','parameter')
+                 SUM(CASE WHEN n.kind NOT IN ('file','import','export','parameter','constraint')
                            AND NOT ${IS_INTERFACE_MEMBER('n')}
                           THEN 1 ELSE 0 END) AS declared,
                  SUM(CASE WHEN n.kind IN ('interface','type_alias','enum','enum_member','namespace')
@@ -6269,7 +6417,7 @@ export class QueryBuilder {
         SELECT f.language AS language, COUNT(*) AS files,
           SUM(CASE
             WHEN f.node_count > 1 THEN 1
-            WHEN EXISTS (SELECT 1 FROM nodes n WHERE n.file_path = f.path AND n.kind <> 'file') THEN 1
+            WHEN EXISTS (SELECT 1 FROM nodes n WHERE n.file_path = f.path AND n.kind NOT IN ('file', 'constraint')) THEN 1
             ELSE 0
           END) AS parsed
         FROM files f

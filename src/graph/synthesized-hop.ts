@@ -65,6 +65,8 @@ export function describeSynthesizedHop(edge: Edge | null | undefined): Synthesiz
       const direction = m.tier === 'server→client' ? ' → frontend' : m.tier === 'client→server' ? ' → Rust' : '';
       return hop(`Tauri event ${quoted(m.event, 'an event')}`, direction);
     }
+    case 'constraint-tier':
+      return hop(`same field ${quoted(m.field, 'across tiers')}`, m.via ? ` (${String(m.via)})` : '');
     case 'react-render':
       return hop('React re-render via setState');
     case 'jsx-render':
